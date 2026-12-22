@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Forex Analyzer 2.0</title>
+<style>
+body{margin:0;padding:12px;background:#0f1420;color:#e6e9ef;font:14px system-ui,sans-serif;max-width:1000px;margin:auto}
+h1{font-size:18px;margin:0 0 10px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+input,select,button{background:#1b2333;color:#e6e9ef;border:1px solid #34405a;border-radius:6px;padding:9px;font-size:14px}
+input{flex:1;min-width:160px}
+button{background:#2563eb;border:0;cursor:pointer}
+#status{color:#9aa6bd;margin:6px 0}
+#demo{background:#5b4300;padding:8px;border-radius:6px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:8px 0}
+.card{background:#1b2333;border-radius:8px;padding:10px}.setup{background:#172235;border:1px solid #34405a;border-radius:10px;padding:12px;margin:12px 0}.setup-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}.setup-cell{background:#202b3e;border-radius:7px;padding:9px}.setup-cell b{display:block;font-size:17px;margin-top:4px}.buy{color:#86efac}.sell{color:#fca5a5}.wait{color:#fbbf24}
+.card b{display:block;font-size:17px;margin-top:4px}
+canvas{width:100%;display:block;background:#141b2a;border-radius:8px;margin-bottom:8px}
+small{color:#9aa6bd}.note{color:#9aa6bd;font-size:12px;margin:5px 0 10px}.warning{color:#fbbf24}.good{color:#86efac}button:disabled{opacity:.55;cursor:wait}
+</style>
+</head>
+<body>
+<h1>Forex Analyzer 2.0</h1>
+<div class="row">
+<input id="key" type="password" placeholder="Twelve Data API key">
+<select id="pair"><option>EUR/USD</option><option>GBP/USD</option><option>USD/JPY</option><option>AUD/USD</option><option>USD/CAD</option><option>USD/CHF</option></select>
+<select id="tf"><option value="1min">1 min</option><option value="5min" selected>5 min</option><option value="15min">15 min</option><option value="1h">1 hour</option><option value="1day">1 day</option></select>
+<button id="start">Start live</button>
+<button id="refresh" type="button">Refresh now</button>
+<button id="alerts">Sound on</button>
+</div>
+<div id="demo">DEMO MODE: these prices are made up. Enter your API key and tap Start live.</div>
+<div id="status" role="status" aria-live="polite"></div>
+<div id="freshness" class="note">No live data loaded yet.</div>
+<section class="setup" aria-live="polite">
+<strong>Educational trade setup (paper trading only)</strong>
+<div id="decision" class="note warning">Waiting for enough market data...</div>
+<div class="setup-grid">
+ <div class="setup-cell">Decision<b id="decisionSide">WAIT</b></div>
+ <div class="setup-cell">Reference entry<b id="entryPrice">-</b></div>
+ <div class="setup-cell">Hypothetical take profit<b id="tpPrice">-</b></div>
+ <div class="setup-cell">Hypothetical stop loss<b id="slPrice">-</b></div>
+ <div class="setup-cell">Risk : reward<b id="rrValue">-</b></div>
+</div>
+<div class="note" id="decisionWhy">A setup will appear after sufficient live candles are received.</div>
+</section>
+<div class="cards">
+<div class="card">Price<b id="price">-</b></div>
+<div class="card">Trend (EMA)<b id="trend">-</b></div>
+<div class="card">RSI 14<b id="rsi">-</b></div>
+<div class="card">MACD<b id="macd">-</b></div>
+<div class="card">Last EMA cross<b id="sig">-</b></div>
+</div>
+<small>Candles with EMA 20 (yellow) and EMA 50 (blue). Arrows mark crosses.</small>
+<canvas id="c1" height="340"></canvas>
+<small>RSI (70 = overbought, 30 = oversold)</small>
+<canvas id="c2" height="110"></canvas>
+<small>MACD 12, 26, 9</small>
+<canvas id="c3" height="110"></canvas>
+<p><small>Educational paper-trading setups only. Entry is the last completed candle close; illustrative SL uses 1.5 × ATR(14) and TP uses 2 × that risk. Signals can be wrong and are not validated trading advice. This app does not place trades. Live prices are supplied by Twelve Data and may be delayed or limited by your plan.</small></p>
+<p><small>Security note: this static website sends the API key you enter directly from your browser to Twelve Data. The key is not saved in this browser or included in the website source, but browser-side keys are not secret. For a public production app, use a secure backend.</small></p>
+<script>
+const $=id=>document.getElementById(id);
+let timer=null,sound=false,lastAlert=null,audio=null,run=0,latestLiveAt=null;
+const refreshMs={'1min':60000,'5min':300000,'15min':900000,'1h':3600000,'1day':3600000};
+function refreshLabel(){return $('tf').options[$('tf').selectedIndex].text;}
+
+function ema(a,n){const k=2/(n+1),out=Array(a.length).fill(null);let s=0,c=0,prev=null;
+ for(let i=0;i<a.length;i++){if(a[i]==null)continue;
+  if(prev==null){s+=a[i];if(++c===n)prev=s/n;}else prev=a[i]*k+prev*(1-k);
+  out[i]=prev;}
+ return out;}
+function rsi(a,n=14){const out=Array(a.length).fill(null);let g=0,l=0;
+ for(let i=1;i<a.length;i++){const d=a[i]-a[i-1],up=Math.max(d,0),dn=Math.max(-d,0);
+  if(i<=n){g+=up/n;l+=dn/n;}else{g=(g*(n-1)+up)/n;l=(l*(n-1)+dn)/n;}
+  if(i>=n)out[i]=l===0?(g===0?50:100):100-100/(1+g/l);}
+ return out;}
+function atr(d,n=14){const out=Array(d.length).fill(null);let prev=null,count=0,sum=0;for(let i=0;i<d.length;i++){const tr=prev==null?d[i].h-d[i].l:Math.max(d[i].h-d[i].l,Math.abs(d[i].h-prev),Math.abs(d[i].l-prev));if(i<n){sum+=tr;count++;if(count===n)out[i]=sum/n;}else out[i]=(out[i-1]*(n-1)+tr)/n;prev=d[i].c;}return out;}
+function analyse(d){const c=d.map(x=>x.c),e20=ema(c,20),e50=ema(c,50),r=rsi(c),
+ f=ema(c,12),s=ema(c,26),m=c.map((_,i)=>s[i]==null?null:f[i]-s[i]),sg=ema(m,9),
+ h=m.map((v,i)=>sg[i]==null?null:v-sg[i]),cross=[];
+ // the newest candle is still forming, so it is not used for signals
+ for(let i=1;i<c.length-1;i++){if(e50[i-1]==null)continue;
+  const was=e20[i-1]-e50[i-1],now=e20[i]-e50[i];
+  if(was<=0&&now>0)cross.push({i,type:'BUY'});if(was>=0&&now<0)cross.push({i,type:'SELL'});}
+ return{c,e20,e50,r,m,sg,h,cross,a:atr(d)};}
+
+function canvas(id){const el=$(id),w=el.clientWidth,H=+(el.dataset.h||(el.dataset.h=el.getAttribute('height'))),p=devicePixelRatio||1;
+ el.width=w*p;el.height=H*p;el.style.height=H+'px';const g=el.getContext('2d');g.scale(p,p);g.font='11px system-ui';return{g,w,H};}
+function line(g,a,from,x,y,col){g.strokeStyle=col;g.lineWidth=1.5;g.beginPath();let on=false;
+ for(let i=from;i<a.length;i++){if(a[i]==null)continue;const X=x(i),Y=y(a[i]);on?g.lineTo(X,Y):g.moveTo(X,Y);on=true;}g.stroke();}
+function level(g,w,Y,text){g.strokeStyle='#34405a';g.lineWidth=1;g.beginPath();g.moveTo(0,Y);g.lineTo(w-55,Y);g.stroke();g.fillStyle='#9aa6bd';g.fillText(text,w-50,Y+4);}
+
+let data=[],res=null,dp=5;
+function draw(){if(!data.length)return;
+ let {g,w,H}=canvas('c1');const n=Math.min(data.length,Math.max(40,Math.floor((w-55)/7))),from=data.length-n,
+ step=(w-55)/n,x=i=>(i-from+.5)*step,view=data.slice(from);
+ let lo=Math.min(...view.map(d=>d.l)),hi=Math.max(...view.map(d=>d.h));const pad=(hi-lo)*.08||.001;lo-=pad;hi+=pad;
+ const y=v=>H-18-(v-lo)/(hi-lo)*(H-24);
+ for(let k=0;k<5;k++){const v=lo+(hi-lo)*(k+.5)/5;level(g,w,y(v),v.toFixed(dp));}
+ view.forEach((d,j)=>{const X=x(from+j),col=d.c>=d.o?'#22c55e':'#ef4444';g.strokeStyle=g.fillStyle=col;g.lineWidth=1;
+  g.beginPath();g.moveTo(X,y(d.h));g.lineTo(X,y(d.l));g.stroke();
+  g.fillRect(X-step*.35,y(Math.max(d.o,d.c)),step*.7,Math.max(1,Math.abs(y(d.o)-y(d.c))));});
+ line(g,res.e20,from,x,y,'#facc15');line(g,res.e50,from,x,y,'#60a5fa');
+ res.cross.filter(k=>k.i>=from).forEach(k=>{const b=k.type==='BUY';g.fillStyle=b?'#22c55e':'#ef4444';g.font='16px system-ui';
+  g.fillText(b?'▲':'▼',x(k.i)-7,b?y(data[k.i].l)+16:y(data[k.i].h)-5);});
+ g.font='11px system-ui';g.fillStyle='#9aa6bd';g.fillText(view[0].t,4,H-5);const end=view[n-1].t;g.fillText(end,w-55-g.measureText(end).width,H-5);
+ ({g,w,H}=canvas('c2'));const yr=v=>H-5-v/100*(H-10);level(g,w,yr(70),'70');level(g,w,yr(30),'30');line(g,res.r,from,x,yr,'#c084fc');
+ ({g,w,H}=canvas('c3'));const all=[...res.m,...res.sg,...res.h].slice(0).filter(v=>v!=null).map(Math.abs),mx=Math.max(...all,1e-6),ym=v=>H/2-v/mx*(H/2-5);
+ level(g,w,ym(0),'0');for(let i=from;i<data.length;i++){const v=res.h[i];if(v==null)continue;g.fillStyle=v>=0?'#166534':'#7f1d1d';
+  g.fillRect(x(i)-step*.35,Math.min(ym(0),ym(v)),step*.7,Math.abs(ym(v)-ym(0)));}
+ line(g,res.m,from,x,ym,'#60a5fa');line(g,res.sg,from,x,ym,'#fb923c');}
+
+function showSetup(){
+ const n=data.length,i=n-2; // use the most recently completed candle, not the still-forming candle
+ const ids=['decisionSide','entryPrice','tpPrice','slPrice','rrValue'];
+ if(!res||n<60||i<1||res.a[i]==null||res.r[i]==null||res.e50[i]==null||res.h[i]==null){
+  $('decisionSide').textContent='WAIT';$('decisionSide').className='wait';$('entryPrice').textContent=$('tpPrice').textContent=$('slPrice').textContent=$('rrValue').textContent='-';
+  $('decision').textContent='Not enough completed candles for a setup.';$('decisionWhy').textContent='Wait for at least 60 candles and valid indicator values. This is an educational filter, not a prediction.';return;
+ }
+ const bullish=res.e20[i]>res.e50[i]&&res.r[i]>=50&&res.r[i]<=68&&res.h[i]>0;
+ const bearish=res.e20[i]<res.e50[i]&&res.r[i]>=32&&res.r[i]<=50&&res.h[i]<0;
+ const side=bullish?'BUY':bearish?'SELL':'WAIT',entry=data[i].c,atrNow=res.a[i],risk=atrNow*1.5,dpNow=entry>20?3:5;
+ $('decisionSide').textContent=side;$('decisionSide').className=side==='BUY'?'buy':side==='SELL'?'sell':'wait';
+ $('decision').textContent=side==='WAIT'?'NO CLEAR SETUP — WAIT':'CONDITIONS ALIGNED — PAPER-TRADE SETUP ONLY';
+ if(side==='WAIT'){$('entryPrice').textContent=$('tpPrice').textContent=$('slPrice').textContent=$('rrValue').textContent='-';}
+ else {const sl=side==='BUY'?entry-risk:entry+risk,tp=side==='BUY'?entry+2*risk:entry-2*risk;$('entryPrice').textContent=entry.toFixed(dpNow);$('tpPrice').textContent=tp.toFixed(dpNow);$('slPrice').textContent=sl.toFixed(dpNow);$('rrValue').textContent='1 : 2';}
+ $('decisionWhy').textContent='Completed candle: '+data[i].t+'. '+(side==='BUY'?'EMA20 is above EMA50, RSI is between 50 and 68, and MACD histogram is positive.':side==='SELL'?'EMA20 is below EMA50, RSI is between 32 and 50, and MACD histogram is negative.':'EMA, RSI and MACD do not all agree, so the app avoids forcing a setup.')+' TP/SL use 1.5 × ATR risk and a 2R target; these are illustrative levels, not validated profitable levels.';
+}
+function update(d,live){data=d;res=analyse(d);const i=d.length-1,last=d[i];dp=last.c>20?3:5;
+ $('price').textContent=last.c.toFixed(dp);
+ const up=res.e20[i]>res.e50[i];$('trend').textContent=res.e50[i]==null?'-':up?'Up':'Down';
+ const r=res.r[i];$('rsi').textContent=r==null?'-':r.toFixed(1)+(r>70?' high':r<30?' low':'');
+ $('macd').textContent=res.h[i]==null?'-':res.h[i]>0?'Bullish':'Bearish';
+ const k=res.cross[res.cross.length-1];$('sig').textContent=k?k.type+' '+d[k.i].t.slice(-8,-3):'None';
+ if(live&&k){const id=$('pair').value+$('tf').value+k.type+d[k.i].t;
+  if(lastAlert!==null&&id!==lastAlert&&k.i>=i-2){beep();if(navigator.vibrate)navigator.vibrate(400);$('status').textContent='NEW '+k.type+' signal';}
+  lastAlert=id;}
+ else if(live)lastAlert='';
+ draw();showSetup();}
+function beep(){if(!sound||!audio)return;const o=audio.createOscillator();o.connect(audio.destination);o.frequency.value=880;o.start();o.stop(audio.currentTime+.4);}
+
+async function load(id){
+ const q=new URLSearchParams({symbol:$('pair').value,interval:$('tf').value,outputsize:300,timezone:'Asia/Kolkata',apikey:$('key').value.trim()});
+ try{const j=await(await fetch('https://api.twelvedata.com/time_series?'+q)).json();
+  if(id!==run)return;
+  if(!j.values)throw new Error(j.message||'No data received');
+  $('demo').style.display='none';
+  latestLiveAt=new Date();$('status').textContent='Live data received. Updated '+latestLiveAt.toLocaleTimeString()+'. Latest API candle: '+j.values[0].datetime+' (Asia/Kolkata).';$('freshness').textContent='Auto-refresh: '+refreshLabel()+' interval setting. Last successful update: '+latestLiveAt.toLocaleTimeString()+'.';$('freshness').className='note good';
+  update(j.values.map(v=>({t:v.datetime,o:+v.open,h:+v.high,l:+v.low,c:+v.close})).reverse(),true);
+ }catch(e){if(id===run)$('status').textContent='Error: '+e.message+' (old data may be showing)';}}
+
+$('start').onclick=()=>{if(!$('key').value.trim()){$('status').textContent='Enter your API key first';return;}
+ clearInterval(timer);lastAlert=null;latestLiveAt=null;const id=++run;$('status').textContent='Connecting to Twelve Data...';$('freshness').textContent='Waiting for the first successful response.';$('freshness').className='note';
+ data=[];['price','trend','rsi','macd','sig'].forEach(x=>$(x).textContent='-');['c1','c2','c3'].forEach(canvas);
+ load(id);timer=setInterval(()=>{if(!document.hidden)load(id)},refreshMs[$('tf').value]||300000);};
+$('pair').onchange=$('tf').onchange=()=>{if(timer)$('start').onclick();};
+$('refresh').onclick=()=>{if(!timer){$('status').textContent='Tap Start live first.';return;}load(run);};
+$('alerts').onclick=()=>{sound=!sound;audio=audio||new(window.AudioContext||window.webkitAudioContext)();audio.resume();$('alerts').textContent=sound?'Sound off':'Sound on';beep();};
+addEventListener('resize',draw);
+// API key is intentionally not saved in localStorage.
+
+let p=1.085,seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+update(Array.from({length:300},(_,i)=>{const o=p;p+=(rnd()-.5)*.0012+Math.sin(i/25)*.00012;
+ return{t:'Demo '+String(i).padStart(3,'0')+':00',o,c:p,h:Math.max(o,p)+rnd()*.0003,l:Math.min(o,p)-rnd()*.0003};}),false);
+$('sig').textContent=res.cross.length?res.cross[res.cross.length-1].type:'None';
+</script>
+</body>
+</html>
